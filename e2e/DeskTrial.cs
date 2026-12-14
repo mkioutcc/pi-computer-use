@@ -40,6 +40,42 @@ class DeskTrial : Form {
         inc.Click += (_,e) => { count++; update(); Log("count:"+count); };
         verify.Click += (_,e) => { bool ok = count == 2 && color == 1;
             result.Text = ok ? "確認成功：橘色 × 2" : "確認失敗"; Log(ok ? "B:pass" : "B:fail"); };
+        if (Environment.GetEnvironmentVariable("DESK_TRIAL_CANVAS") == "1") {
+            ClientSize = new Size(460,475);
+            Location = new Point(area.Left+30,area.Top+40);
+            var canvas = Add(new Panel(),"",20,300,420,100);
+            canvas.AccessibleName = "Trial canvas"; canvas.BackColor = Color.White;
+            Point start = Point.Empty; Rectangle ellipse = Rectangle.Empty;
+            // In the opt-in foreground trial, emulate canvases which check live mouse state.
+            var physicalOnly = Environment.GetEnvironmentVariable("DESK_TRIAL_VISIBLE") == "1";
+            bool dragging = false;
+            canvas.MouseDown += (_,e) => {
+                dragging = !physicalOnly || (Control.MouseButtons & MouseButtons.Left) == MouseButtons.Left;
+                if (!dragging) { result.Text="No live button"; Log("ignored-posted-drag"); return; }
+                start=e.Location; canvas.Capture=true;
+            };
+            canvas.MouseUp += (_,e) => {
+                canvas.Capture=false;
+                if (!dragging) return;
+                dragging=false;
+                ellipse = new Rectangle(Math.Min(e.X,start.X), Math.Min(e.Y,start.Y), Math.Abs(e.X-start.X), Math.Abs(e.Y-start.Y));
+                canvas.Invalidate(); result.Text = "Ellipse " + ellipse.Width + "x" + ellipse.Height; Log(result.Text);
+            };
+            canvas.Paint += (_,e) => { if(!ellipse.IsEmpty) e.Graphics.FillEllipse(Brushes.DarkGreen,ellipse); };
+            var popup = Add(new Button(),"Open dialog",20,415,142,35);
+            var minimize = Add(new Button(),"Minimize",180,415,125,35);
+            minimize.Click += (_,e) => { BeginInvoke(new Action(()=>WindowState = FormWindowState.Minimized)); };
+            popup.Click += (_,e) => BeginInvoke(new Action(()=>{
+                using (var dialog = new Form()) {
+                    dialog.Text = "Trial dialog " + id; dialog.ClientSize = new Size(280,115);
+                    dialog.StartPosition = FormStartPosition.CenterParent;
+                    var close = new Button { Text="Finish dialog", Left=20, Top=25, Width=160 };
+                    close.Click += (s,a) => dialog.Close();dialog.Controls.Add(close);
+                    dialog.Shown += (s,a) => Log("modal-open");
+                    dialog.ShowDialog(this);Log("modal-closed");
+                }
+            }));
+        }
         Shown += (_,e) => { Log("ready"); var t = new System.Threading.Thread(() => {
             Console.ReadLine(); if(IsHandleCreated) BeginInvoke(new Action(Close));
         }); t.IsBackground = true; t.Start(); };

@@ -5,11 +5,13 @@ import { setTimeout as wait } from 'node:timers/promises';
 export type Form = (params: any, signal: AbortSignal) => Promise<boolean>;
 export type Block = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 export type Result = { content: Block[]; structuredContent?: any; isError?: boolean };
+export type NativeTool = { name: string; description?: string; inputSchema: { properties?: Record<string, unknown> } };
 export type Launch = { command: string; args: string[]; env: NodeJS.ProcessEnv; cwd: string };
 
 // One in-flight request: both native runtimes carry mutable snapshot state.
 export class Mcp {
   private child: ChildProcessWithoutNullStreams;
+  readonly tools = new Map<string, NativeTool>();
   private seq = 0;
   private buffer = '';
   private pending?: { id: number; resolve: (value: any) => void; reject: (e: Error) => void; signal: AbortSignal };
@@ -73,7 +75,7 @@ export class Mcp {
     stop.throwIfAborted();
     const cancel = () => {
       this.send({ method: 'notifications/cancelled', params: { requestId: id } });
-      this.fail(new Error('操作已取消或逾時，結果未知，請重新觀察，不要重播'));
+      this.fail(new Error(signal?.aborted ? '操作已取消' : 'MCP 逾時 (' + timeout + ' ms)'));
       this.child.stdin.end();
     };
     try {
@@ -88,10 +90,15 @@ export class Mcp {
     }
   }
   async init(required: string[], signal?: AbortSignal) {
-    await this.request('initialize', { protocolVersion: '2025-06-18', clientInfo: { name: 'pi-computer-use', version: '1.0.0' }, capabilities: { elicitation: {} } }, signal);
+    await this.request('initialize', { protocolVersion: '2025-06-18', clientInfo: { name: 'pi-computer-use', version: '1.1.0' }, capabilities: { elicitation: {} } }, signal);
     this.send({ method: 'notifications/initialized' });
-    const { tools } = await this.request('tools/list', {}, signal);
-    for (const name of required) if (!tools.some((tool: any) => tool.name === name)) throw new Error(`MCP 缺少 ${name}`);
+    let cursor: string | undefined;
+    do {
+      const page = await this.request('tools/list', { cursor }, signal);
+      for (const tool of page.tools) this.tools.set(tool.name, tool);
+      cursor = page.nextCursor;
+    } while (cursor);
+    for (const name of required) if (!this.tools.has(name)) throw new Error(`MCP 缺少 ${name}`);
   }
   call(name: string, args: object, signal?: AbortSignal, meta?: object, timeout?: number): Promise<Result> {
     return this.request('tools/call', { name, arguments: args, _meta: meta }, signal, timeout);

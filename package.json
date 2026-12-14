@@ -1,13 +1,13 @@
 {
   "name": "pi-computer-use",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Windows desktop automation for Pi with persistent Cua MCP and optional Codex Sky",
   "keywords": ["pi-package", "windows", "computer-use", "cua-driver"],
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/mkioutcc/pi-computer-use.git" },
   "homepage": "https://github.com/mkioutcc/pi-computer-use#readme",
   "engines": { "node": ">=22.19.0" },
-  "files": ["index.ts", "runtime.ts", "environment.ts", "mcp.ts", "README.md", "CHANGELOG.md", "LICENSE"],
+  "files": ["index.ts", "native.ts", "runtime.ts", "environment.ts", "mcp.ts", "README.md", "CHANGELOG.md", "LICENSE"],
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",

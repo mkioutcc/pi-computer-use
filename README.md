@@ -46,6 +46,27 @@ pi install git:github.com/mkioutcc/pi-computer-use
 
 直接描述桌面需求也可以由模型選用 `computer_use`。任務執行時請等待完成再切換模式；重載或新工作階段回到 `auto`。指定 Sky 不等於同意接管桌面、授予 App 權限或批准敏感操作。
 
+## Cua 進階操作
+
+仍從 `/computer-use <需求>` 開始。模型可以交替使用以下兩個工具，不必再從 Shell 開另一個 session。
+
+- `computer_use`：`windows` 回傳最小化狀態。`state` 與操作後的讀取支援 `observation: "tree" | "pixels" | "both" | "auto"`（auto 沿用 image）。`pixels` 不走 UIA，可用來讀取畫布或 UIA 逾時的快顯。Cua 可設定 `query` 和 UIA 的 `timeout_ms`。拖曳支援 `duration_ms`、`steps`（單一拖曳的插值步數）。
+- `cua`：先 `action: "list"`，接著 `action: "describe", name: "run_steps"` 取得當前 MCP 的原生規格，再 `action: "call"`。`args` 是原生參數物件的 JSON 字串，省略 session。附上 Pi target 時，自動補入原生工具支援的 pid、window_id；視窗輸入要帶最新 Pi snapshot。原生 element_token 則來自同一條連線的 snapshot_id，兩種 ID 不可混用。若僅用原生參數直接尋址，Pi 會要求核准未綁定 Pi 視窗的呼叫。
+
+例如：已確認兩次點擊都不會改變目標按鈕時，可一次執行已知步驟，最後觀察一次。下例按名稱尋找；若版面和元素保持不變，同一批可重複使用已觀察到的 `element_token`，省下每步重新尋找的時間。會改變版面或開啟對話框時要分批：
+
+```json
+{
+  "action": "call", "name": "run_steps",
+  "target": "<Pi target>", "snapshot": "<Pi snapshot>",
+  "args": "{\"steps\":[{\"click\":{\"role\":\"button\",\"name\":\"+1\"}},{\"click\":{\"role\":\"button\",\"name\":\"+1\"}}],\"observe\":{\"since\":null}}"
+}
+```
+
+- 行為以當前驅動為準。0.73.7 的 `run_steps` 一次最多 64 步，原生每個 `drag` 都會按下、移動、放開。多段拖曳不等同於連續按住畫任意曲線。條件流程可用 `run_script`，由 Cua 自己的沙箱執行，需逐次確認完整程式。
+- 預設背景輸入。先確認背景無效或不可用，才要求 `delivery_mode: "foreground"`。`bring_to_front` 用於還原最小化或確需持續置前的視窗。前景、批次前景回退與腳本等需使用者確認；無人可確認時不派送。Pi 管理 session，保留瀏覽器、安裝、全域配置等工具，`list` 標示為 reserved。Sky 模式不會偷偷切回 Cua。
+- `dispatched_unverified` 只表示已送出，不代表畫布、控制項已改變。`verify_state` 只對提供的條件判斷；畫布要看截圖。部分完成或逾時時，先查看各步及目前視窗，切勿整批重播。會開啟對話框的最後一步可使用原生 `run_steps` 不附 observe，接著 `windows` 選正確彈窗再 `state`。連線已斷時從 windows 重新取得目標。
+
 ## 找不到引擎？
 
 - **Cua**：按 `CUA_DRIVER_PATH`（可信 `.exe` 絕對路徑）、Windows 使用者與系統標準安裝位置、PATH 順序查找。明確指定錯誤時會停止，不會偷偷換用另一支程式。調整環境變數後請重新啟動 Pi。偵測到標準共用服務時使用它，否則啟動獨立 stdio MCP。
@@ -65,6 +86,7 @@ pi install git:github.com/mkioutcc/pi-computer-use
 在原始碼目錄中：
 
 - `node e2e/install.mjs`：使用暫存 Pi 設定和本機回應模擬器，檢查安裝、引擎切換、獨立 WinForms 視窗的繁中填寫與回讀以及移除。需要已快取的 npm 依賴、Windows tar、.NET Framework C# 編譯器與可用的 Cua。加 `--sky` 測試已在背景執行的 Sky，以及從子程序隱藏 Cua 的情況。加 `--github` 從公開 GitHub 安裝而不是本機打包。`--empty` 和 `--cua-only` 供實際沒有引擎或只有 Cua 的 Windows 測試主機使用。這些測試不需要模型帳號。
+- `node e2e/install.mjs --native`：延伸驗證共用快照、原生探索與批次、測試腳本、純截圖、背景拖曳和拒絕前景。僅在可授權桌面前景操作的環境加 `--visible`，以測試還原、模態視窗與背景無效後的前景拖曳。
 - `node e2e/run.mjs cua`、`node e2e/run.mjs codex`：依序在獨立 WinForms 視窗測繁中表單及色票操作。需要 .NET Framework C# 編譯器與已配置的 Pi 模型。**會使用模型額度，傳送測試畫面，也可能取得焦點。** `--visible` 將測試視窗置頂，結果在 `e2e-report/`。測試限定自身視窗，正式擴充不載入測試入口。
 - 測試預設使用 Pi 管理式安裝位置，可設 `PI_TEST_CLI` 指向 `cli.js`。實機測試可另設 `PI_TEST_PROVIDER`、`PI_TEST_MODEL`、`PI_TEST_EXTENSION`（自訂供應商入口）及 `PI_TEST_SKILL`（Cua 的 `SKILL.md` 路徑）。
 
