@@ -46,12 +46,42 @@ pi install git:github.com/mkioutcc/pi-computer-use
 
 直接描述桌面需求也可以由模型選用 `computer_use`。任務執行時請等待完成再切換模式；重載或新工作階段回到 `auto`。指定 Sky 不等於同意接管桌面、授予 App 權限或批准敏感操作。
 
+## 畫面驗證與 Codemode
+
+`computer_use` 只需四個頂層欄位：`action`、`target`、`snapshot`、`args`（只放本次使用的參數，JSON 字串；Codemode 也接受物件）。舊版平面輸入仍可用。`cua` 的 `args` 是原生 MCP 參數，擴充功能另放在 `options`，不啟用時維持原生行為。
+
+Codemode 的回傳改為物件，舊腳本的字串操作請改讀 `.text`。直接讀取同一次回傳的圖片，不必為了顯示圖片再呼叫 state：
+
+```js
+const list = await tools.computer_use({ action: 'windows', args: { filter: '小畫家' } });
+if (list.windows.length !== 1) throw Error('請先確認唯一目標');
+const { target } = list.windows[0];
+const r = await tools.computer_use({ action: 'state', target,
+  args: { observation: 'pixels', region: [20, 30, 320, 180] } });
+if (r.isError) throw Error(r.text);
+text({ target: r.target, snapshot: r.snapshot, timing: r.timing });
+for (const block of r.content) if (block.type === 'image') image(block);
+```
+
+| 選項 | 用法 |
+| --- | --- |
+| `region: [x,y,width,height]` | 只回傳局部圖片。不改動原生 capture，輸入仍以原始整張截圖左上角為基準；裁切內點位要加上區域原點。若只需圖像，另指定 `observation: "pixels"`，裁切不會過濾 UIA 文字。 |
+| `max_image_dimension` | Cua 截圖長邊上限，0 表示原尺寸。驗證前後使用相同尺寸。 |
+| `verify: true` | 需同一目標上一張有圖的 Pi snapshot；回傳 `visual.status`、變化像素數及包圍框。`settle_ms` 預設 300，0 只比較一次。穩定取樣只讀圖，不重送操作。 |
+| `precision: true` | Cua 拖曳按距離估算步數和時間，保留明確指定的時間和步數。也能用於原生 run_steps 內的拖曳。若版面穩定且允許每段放開按鈕，`computer_use` 的 `drag_segments` 可傳 `points:[[x,y],…]`（2–65 點）一次執行；不是持續按住的單筆曲線。 |
+| `fast: true` | 已知批次只在結尾取得像素，省略重複的 JSON 文字，Codemode 仍可讀 `.native`。明確指定的 observe、delay_ms、游標設定與輸入方式不變。 |
+| `timing`（輸出） | `calls` 是本次 MCP 呼叫數，`mcpMs` 包括驅動執行與傳輸，`localMs` 是其餘工具時間（含初次連線和等待取樣），不含模型推理。 |
+
+`changed` 只代表區域像素改變，`unchanged` 不證明動作失敗；動畫、游標、延遲更新也會影響結果。`unstable` 或 `unknown` 要重新觀察。需要確認文字或屬性時用原生 `verify_state`。
+
+**路由學習只在明確啟用時生效。** Cua 的 `click_pixel`、`drag`、`scroll` 可搭配相同 `route_key`（如 canvas）、`region` 和 `verify:true`。先走背景；若穩定無變化，仍須檢查是否真的沒有生效。僅在已授權且手動指定前景操作後觀察到穩定變化，下一次 `delivery_mode:"auto"` 才會在同一任務、視窗、尺寸、區域和動作上沿用前景。沒有自動重試；不跨任務保留，明確的背景或前景選擇優先。這與 `/computer-use auto` 選引擎是不同功能。
+
 ## Cua 進階操作
 
 仍從 `/computer-use <需求>` 開始。模型可以交替使用以下兩個工具，不必再從 Shell 開另一個 session。
 
 - `computer_use`：`windows` 回傳最小化狀態。`state` 與操作後的讀取支援 `observation: "tree" | "pixels" | "both" | "auto"`（auto 沿用 image）。`pixels` 不走 UIA，可用來讀取畫布或 UIA 逾時的快顯。Cua 可設定 `query` 和 UIA 的 `timeout_ms`。拖曳支援 `duration_ms`、`steps`（單一拖曳的插值步數）。
-- `cua`：先 `action: "list"`，接著 `action: "describe", name: "run_steps"` 取得當前 MCP 的原生規格，再 `action: "call"`。`args` 是原生參數物件的 JSON 字串，省略 session。附上 Pi target 時，自動補入原生工具支援的 pid、window_id；視窗輸入要帶最新 Pi snapshot。原生 element_token 則來自同一條連線的 snapshot_id，兩種 ID 不可混用。若僅用原生參數直接尋址，Pi 會要求核准未綁定 Pi 視窗的呼叫。
+- `cua`：先 `action: "list"`，接著 `action: "describe", name: "run_steps"` 取得當前 MCP 的原生規格，再 `action: "call"`。`args` 是原生參數物件的 JSON 字串，省略 session。附上 Pi target 時，自動補入原生工具支援的 pid、window_id；視窗輸入要帶最新 Pi snapshot。原生 element_token 則來自同一條連線的 snapshot_id，兩種 ID 不可混用。使用原生參數直接尋址時，請自行指定任務授權的目標。
 
 例如：已確認兩次點擊都不會改變目標按鈕時，可一次執行已知步驟，最後觀察一次。下例按名稱尋找；若版面和元素保持不變，同一批可重複使用已觀察到的 `element_token`，省下每步重新尋找的時間。會改變版面或開啟對話框時要分批：
 
@@ -63,8 +93,8 @@ pi install git:github.com/mkioutcc/pi-computer-use
 }
 ```
 
-- 行為以當前驅動為準。0.73.7 的 `run_steps` 一次最多 64 步，原生每個 `drag` 都會按下、移動、放開。多段拖曳不等同於連續按住畫任意曲線。條件流程可用 `run_script`，由 Cua 自己的沙箱執行，需逐次確認完整程式。
-- 預設背景輸入。先確認背景無效或不可用，才要求 `delivery_mode: "foreground"`。`bring_to_front` 用於還原最小化或確需持續置前的視窗。前景、批次前景回退與腳本等需使用者確認；無人可確認時不派送。Pi 管理 session，保留瀏覽器、安裝、全域配置等工具，`list` 標示為 reserved。Sky 模式不會偷偷切回 Cua。
+- 行為以當前驅動為準。0.73.7 的 `run_steps` 一次最多 64 步，原生每個 `drag` 都會按下、移動、放開。多段拖曳不等同於連續按住畫任意曲線。條件流程可用 `run_script`，由 Cua 自己的沙箱執行，程式可跨視窗，請限制在授權範圍內。
+- 預設背景輸入。先確認背景無效或不可用，才要求 `delivery_mode: "foreground"`。`bring_to_front` 用於還原最小化或確需持續置前的視窗。Cua 操作不額外彈出 Pi 確認框，避免在派送前迫使使用者切回終端機。這不是自動核准原生授權，Cua 和系統的拒絕仍然有效。一般前景操作會自行暫時啟用目標，不必每次先置前。Pi 管理 session，保留瀏覽器、安裝、全域配置等工具，`list` 標示為 reserved。Sky 模式不會偷偷切回 Cua。
 - `dispatched_unverified` 只表示已送出，不代表畫布、控制項已改變。`verify_state` 只對提供的條件判斷；畫布要看截圖。部分完成或逾時時，先查看各步及目前視窗，切勿整批重播。會開啟對話框的最後一步可使用原生 `run_steps` 不附 observe，接著 `windows` 選正確彈窗再 `state`。連線已斷時從 windows 重新取得目標。
 
 ## 找不到引擎？
@@ -86,7 +116,7 @@ pi install git:github.com/mkioutcc/pi-computer-use
 在原始碼目錄中：
 
 - `node e2e/install.mjs`：使用暫存 Pi 設定和本機回應模擬器，檢查安裝、引擎切換、獨立 WinForms 視窗的繁中填寫與回讀以及移除。需要已快取的 npm 依賴、Windows tar、.NET Framework C# 編譯器與可用的 Cua。加 `--sky` 測試已在背景執行的 Sky，以及從子程序隱藏 Cua 的情況。加 `--github` 從公開 GitHub 安裝而不是本機打包。`--empty` 和 `--cua-only` 供實際沒有引擎或只有 Cua 的 Windows 測試主機使用。這些測試不需要模型帳號。
-- `node e2e/install.mjs --native`：延伸驗證共用快照、原生探索與批次、測試腳本、純截圖、背景拖曳和拒絕前景。僅在可授權桌面前景操作的環境加 `--visible`，以測試還原、模態視窗與背景無效後的前景拖曳。
+- `node e2e/install.mjs --native`：延伸驗證共用快照、原生探索與批次、測試腳本、純截圖、背景拖曳和過期快照拒絕。任何額外的 Pi 確認框均會使測試失敗。僅在可授權桌面前景操作的環境加 `--visible`，以測試還原、模態視窗與背景無效後的前景拖曳。
 - `node e2e/run.mjs cua`、`node e2e/run.mjs codex`：依序在獨立 WinForms 視窗測繁中表單及色票操作。需要 .NET Framework C# 編譯器與已配置的 Pi 模型。**會使用模型額度，傳送測試畫面，也可能取得焦點。** `--visible` 將測試視窗置頂，結果在 `e2e-report/`。測試限定自身視窗，正式擴充不載入測試入口。
 - 測試預設使用 Pi 管理式安裝位置，可設 `PI_TEST_CLI` 指向 `cli.js`。實機測試可另設 `PI_TEST_PROVIDER`、`PI_TEST_MODEL`、`PI_TEST_EXTENSION`（自訂供應商入口）及 `PI_TEST_SKILL`（Cua 的 `SKILL.md` 路徑）。
 

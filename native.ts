@@ -2,7 +2,6 @@ import type { NativeTool, Result } from './mcp.ts';
 import type { Target, View } from './runtime.ts';
 
 export type Args = Record<string, any>;
-export type Consent = (title: string, body: string) => Promise<boolean>;
 const reads = new Set(['get_window_state','get_accessibility_tree','verify_state','zoom','debug_window_info']);
 const inputs = new Set(['click','double_click','right_click','set_value','type_text','press_key','hotkey','scroll','drag','move_cursor','run_steps']);
 const info = new Set(['get_guide','list_windows','list_apps','get_session','get_agent_cursor_state','get_cursor_position','get_config','get_screen_size','check_permissions','health_report']);
@@ -15,7 +14,7 @@ export function policy(name: string) {
   if (reads.has(name)) return 'window read';
   if (inputs.has(name)) return 'window input';
   if (info.has(name)) return 'info';
-  return 'confirm';
+  return 'native';
 }
 export function discovery(tools: Map<string, NativeTool>, name?: string) {
   if (!name) return [...tools.values()].map(t => `${t.name} [${policy(t.name)}]`).join('\n');
@@ -29,36 +28,20 @@ export function nativeArgs(raw: unknown): Args {
   return args;
 }
 
-// Inspect the whole request, including shorthand steps and their own delivery overrides.
-function inspect(value: unknown, w?: Target, depth = 0): { visible: boolean; other: boolean } {
-  if (!value || typeof value !== 'object') return { visible: false, other: false };
+// Keep Pi-owned session and input boundaries. Delivery and permission decisions
+// belong to the driver; suspending here for a TUI dialog changes foreground focus.
+function inspect(value: unknown, depth = 0): void {
+  if (!value || typeof value !== 'object') return;
   if (depth > 32) throw Error('參數巢狀層數過多');
   const a = value as Args;
   if (Object.hasOwn(a,'session') || Object.hasOwn(a,'_session_id')) throw Error('由 Pi 共用目前的 Cua session，請省略 session');
   if ([a.key, a.modifier, ...[a.keys, a.modifiers].flat()].some(k => typeof k === 'string' && winKey(k))) throw Error('不允許 Windows 快捷鍵');
-  let visible = a.delivery_mode === 'foreground' || !!a.foreground_fallback;
-  let other = a.kind === 'desktop' || a.scope === 'desktop' || !!a.screenshot_out_file ||
-    a.pid != null && a.pid !== w?.pid || a.window_id != null && a.window_id !== w?.id ||
-    typeof a.app === 'string' || typeof a.window === 'string';
-  for (const child of Object.values(a)) {
-    const flags = inspect(child, w, depth + 1);
-    visible ||= flags.visible; other ||= flags.other;
-  }
-  return { visible, other };
+  for (const child of Object.values(a)) inspect(child, depth + 1);
 }
 
-export async function authorize(name: string, args: Args, w: Target | undefined, ask: Consent) {
-  const kind = policy(name);
-  if (kind === 'reserved') throw Error('此工具由工作階段或瀏覽器專用工具管理');
-  if (w && blockedWindow(w)) throw Error('此應用程式不允許自動化');
-  const flags = inspect(args, w);
-  const exact = w ? `${w.app} — ${w.title ?? ''} (pid=${w.pid}, window_id=${w.id})` : '未限定單一視窗';
-  const visible = flags.visible || name === 'bring_to_front' || name === 'invoke_menu';
-  if (kind !== 'confirm' && !visible && !flags.other && (kind === 'info' || w)) return;
-  const reason = name === 'run_script' ? '腳本可跨視窗並切換焦點，請檢查完整程式。' : visible
-    ? '允許這次切換前景、移動游標或還原視窗？' : '此原生呼叫可能超出目前視窗或改變系統狀態。';
-  const body = `${reason}\n${exact}\n${JSON.stringify(args, null, 2)}`.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g,' ');
-  if (!await ask('Cua · ' + name, body)) throw Error('未獲授權，未派送；請停止，勿更換工具重試');
+export function validateNative(name: string, args: Args) {
+  if (policy(name) === 'reserved') throw Error('此工具由工作階段或瀏覽器專用工具管理');
+  inspect(args);
 }
 
 // Allow native timing budgets to finish; do not impose a 45 s ceiling on 120 s scripts or long batches.
@@ -95,6 +78,8 @@ export function viewOf(state: Args, r: Result, tree: string): View {
   const warnings = [partial && 'UIA 不完整，缺少元素不代表不存在。可用 state + observation=pixels，或縮小 query、調高 timeout_ms。',
     state.screenshot_error && '截圖失敗：' + JSON.stringify(state.screenshot_error),
     state.screenshot_frame_valid === false && '截圖座標已失效，請重新觀察。'].filter(Boolean);
-  return { tree: [...warnings,tree].join('\n'), images, cua:true, snapshot: state.tree_markdown != null || state.elements || state.tree_diff != null ? state.snapshot_id : undefined,
+  const geometry = state.screenshot_width && state.screenshot_height
+    ? JSON.stringify([state.screenshot_width,state.screenshot_height,state.window_bounds?.width,state.window_bounds?.height]) : undefined;
+  return { tree: [...warnings,tree].join('\n'), images, geometry, cua:true, snapshot: state.tree_markdown != null || state.elements || state.tree_diff != null ? state.snapshot_id : undefined,
     capture: state.screenshot_frame_valid === false ? undefined : state.capture_id, partial: !!partial };
 }

@@ -90,7 +90,7 @@ export class Mcp {
     }
   }
   async init(required: string[], signal?: AbortSignal) {
-    await this.request('initialize', { protocolVersion: '2025-06-18', clientInfo: { name: 'pi-computer-use', version: '1.1.0' }, capabilities: { elicitation: {} } }, signal);
+    await this.request('initialize', { protocolVersion: '2025-06-18', clientInfo: { name: 'pi-computer-use', version: '1.2.0' }, capabilities: { elicitation: {} } }, signal);
     this.send({ method: 'notifications/initialized' });
     let cursor: string | undefined;
     do {

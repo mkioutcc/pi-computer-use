@@ -17,7 +17,8 @@ export default function trial(pi: ExtensionAPI) {
   let count = 0;
   pi.on('tool_call', e => {
     const a = e.input as Record<string, unknown>;
+    const fields = typeof a.args==='string' ? JSON.parse(a.args || '{}') : a;
     if (++count > 19 || e.toolName !== 'computer_use' || !['windows','state','set','click','click_pixel'].includes(String(a.action)) ||
-      (a.action === 'set' && a.text !== '測試松鼠42')) return { block: true, reason: 'Outside offline trial scope. Stop.' };
+      (a.action === 'set' && fields.text !== '測試松鼠42')) return { block: true, reason: 'Outside offline trial scope. Stop.' };
   });
 }

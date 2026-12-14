@@ -41,8 +41,8 @@ const server = createServer(async (req,res) => {
   const initial = last.role === 'user';
   if (initial) sent.push(JSON.stringify(last.content));
   const ask = initial || nextAction;
-  const {tool='computer_use',approval,error,...args} = nextAction || {action:'windows',filter:fixture ? target : 'PiManufacturedNonexistentWindow_7a91'};
-  current={tool,approval,error,args};
+  const {tool='computer_use',error,...args} = nextAction || {action:'windows',filter:fixture ? target : 'PiManufacturedNonexistentWindow_7a91'};
+  current={tool,error,args};
   nextAction = undefined;
   const delta = ask ? {role:'assistant',tool_calls:[{index:0,id:`call_${++callNo}_${args.action}`,type:'function',function:{name:tool,arguments:JSON.stringify(args)}}]} : {role:'assistant',content:'OK'};
   res.writeHead(200, {'Content-Type':'text/event-stream'});
@@ -52,7 +52,7 @@ const server = createServer(async (req,res) => {
   res.end('data: [DONE]\n\n');
 });
 async function rpc(commands, extra = {}) {
-  const child = spawn(process.execPath,[cli,'--mode','rpc','--no-session','--no-approve','--offline','--no-mcp','--no-skills','--no-context-files','--provider','loopback','--model','test','--tools',native ? 'computer_use,cua' : 'computer_use'], {cwd:temp,env:{...env,...extra},windowsHide:true});
+  const child = spawn(process.execPath,[cli,'--mode','rpc','--no-session','--no-approve','--offline','--no-mcp','--no-skills','--no-context-files','--provider','loopback','--model','test','--tools',native ? 'computer_use,cua,codemode' : 'computer_use'], {cwd:temp,env:{...env,...extra},windowsHide:true});
   const closed = once(child,'close');
   const timeout = setTimeout(()=>child.kill(),55000);
   const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
@@ -69,10 +69,8 @@ async function rpc(commands, extra = {}) {
         const row=JSON.parse(value);
         if(row.type==='extension_ui_request') {
           if(row.method==='confirm') {
-            const expected = trial && current.approval && row.message.includes(target) && row.message.includes('pid='+fixture.pid);
-            const yes = expected && (current.approval==='script' && row.title==='Cua · run_script' || visible && current.approval==='foreground');
-            child.stdin.write(JSON.stringify({type:'extension_ui_response',id:row.id,confirmed:!!yes})+'\n');
-            assert(expected,'Unexpected consent request');
+            child.stdin.write(JSON.stringify({type:'extension_ui_response',id:row.id,confirmed:false})+'\n');
+            assert.fail('Unexpected confirmation during test: ' + row.title);
           }
           if(row.method==='notify')answer+=row.message;
         }
@@ -83,6 +81,7 @@ async function rpc(commands, extra = {}) {
         }
         if(row.type==='tool_execution_end') {
           if(trial) {
+            if (current.tool==='codemode' && row.toolName!=='codemode') continue;
             assert.equal(!!row.isError,!!current.error, current.args.action + ' ' + (current.args.name??'') + ': ' + row.result.content[0].text.slice(0,450));
             engine ??= row.result.details?.engine;
             nextAction=trial.next(row.result).value;

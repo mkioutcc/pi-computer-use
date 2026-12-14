@@ -4,13 +4,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cuaConfig, cuaTools, startSky } from './environment.ts';
 import { budget, outcome, viewOf, type Args } from './native.ts';
+import { tune, type Enhancements } from './strategy.ts';
 import { Mcp, type Block, type Form, type Launch, type Result } from './mcp.ts';
 
 export type Engine = 'cua' | 'codex';
 export type Mode = Engine | 'auto';
-export type Input = {
-  action: 'windows' | 'state' | 'click' | 'click_pixel' | 'set' | 'type' | 'key' | 'scroll' | 'drag' | 'bring_to_front';
-  delivery_mode?: 'background' | 'foreground'; observation?: 'auto' | 'pixels' | 'both' | 'tree';
+export type Input = Enhancements & {
+  route_key?: string; points?: [number,number][];
+  action: 'windows' | 'state' | 'click' | 'click_pixel' | 'set' | 'type' | 'key' | 'scroll' | 'drag' | 'drag_segments' | 'bring_to_front';
+  delivery_mode?: 'background' | 'foreground' | 'auto'; observation?: 'auto' | 'pixels' | 'both' | 'tree';
   timeout_ms?: number; query?: string; duration_ms?: number; steps?: number;
   filter?: string; target?: string; snapshot?: string; image?: boolean; element?: number;
   text?: string; key?: string; x?: number; y?: number; toX?: number; toY?: number; delta?: number;
@@ -27,7 +29,7 @@ function parseSky(r: Result) { return JSON.parse(decode(r)); }
 function images(r: Result): Block[] {
   return r.content.filter(v => v.type === 'image' && /^image\/(png|jpeg|webp)$/.test(v.mimeType) && v.data.length <= 9_000_000).slice(0, 3);
 }
-export type View = { tree: string; images: Block[]; snapshot?: string; capture?: string; focused?: string; partial?: boolean; cua?: boolean; outcome?: string; changedWindow?: boolean; failed?: boolean };
+export type View = { geometry?: string; tree: string; images: Block[]; snapshot?: string; capture?: string; focused?: string; partial?: boolean; cua?: boolean; outcome?: string; changedWindow?: boolean; failed?: boolean };
 
 export class Runtime {
   readonly engine: Engine;
@@ -37,6 +39,16 @@ export class Runtime {
   private folder?: string;
   private instructions = '';
   private sentInstructions = false;
+  private transportMs = 0;
+  private calls = 0;
+  resetTiming() { this.calls=0;this.transportMs=0; }
+  timing(start:number) {
+    return { calls:this.calls, mcpMs:Math.round(this.transportMs), localMs:Math.round(Math.max(0,performance.now()-start-this.transportMs)) };
+  }
+  private async timed(call:Promise<Result>) {
+    const start = performance.now();this.calls++;
+    try {return await call;} finally {this.transportMs+=performance.now()-start;}
+  }
   takeInstructions() {
     if (this.sentInstructions) return '';
     this.sentInstructions = true;
@@ -64,7 +76,7 @@ export class Runtime {
   private meta() { return { 'x-codex-turn-metadata': { session_id: this.session, turn_id: this.turn, thread_source: 'pi' } }; }
   private js(code: string, signal?: AbortSignal) {
     this.turn ??= randomUUID();
-    return this.rpc!.call('js', { code, title: 'Pi Windows Computer Use' }, signal, this.meta());
+    return this.timed(this.rpc!.call('js', { code, title: 'Pi Windows Computer Use' }, signal, this.meta()));
   }
   get catalog() {
     if (this.engine !== 'cua' || !this.rpc) throw Error('目前不是 Cua 連線');
@@ -74,7 +86,10 @@ export class Runtime {
     const schema = this.catalog.get(name)?.inputSchema;
     if (!schema) throw Error('Cua 不支援 ' + name);
     const scoped = schema.properties?.session ? { ...args, session: this.session } : args;
-    return this.rpc!.call(name, scoped, signal, undefined, budget(name, args));
+    return this.timed(this.rpc!.call(name, scoped, signal, undefined, budget(name, args)));
+  }
+  async dispatch(name:string, args:Args, opts:Enhancements, signal?:AbortSignal) {
+    return this.native(name,tune(name,args,opts),signal);
   }
   async windows(filter: string, signal?: AbortSignal, pid?: number): Promise<Target[]> {
     const match = filter.toLowerCase();
@@ -89,7 +104,7 @@ export class Runtime {
   }
   async observe(w: Target, input: Input, previous?: View, signal?: AbortSignal): Promise<View> {
     if (this.engine === 'codex') {
-      if (input.action === 'bring_to_front' || input.delivery_mode === 'foreground' || input.query || input.timeout_ms || input.steps || input.duration_ms) throw Error('這些 Cua 專用參數不適用於 Sky');
+      if (input.action === 'bring_to_front' || input.action === 'drag_segments' || input.delivery_mode === 'foreground' || input.query || input.timeout_ms || input.steps || input.duration_ms) throw Error('這些 Cua 專用參數不適用於 Sky');
       const sky = await this.skyView(w, input, previous, signal);
       return { ...sky, outcome: input.action === 'state' ? 'observed' : 'dispatched_unverified' };
     }
@@ -98,15 +113,16 @@ export class Runtime {
     const observation = {
       include_screenshot: pixels || input.observation === 'both' || (input.observation !== 'tree' && !!input.image),
       include_accessibility_tree: !pixels, timeout_ms: input.timeout_ms || undefined,
+      max_image_dimension: input.max_image_dimension,
       query: pixels ? undefined : input.query || undefined,
     };
     const restore = input.action === 'bring_to_front';
     const acting = input.action !== 'state' && !restore;
     if (restore) decode(await this.native('bring_to_front', base, signal));
     const name = acting ? 'run_steps' : 'get_window_state';
-    const args = acting ? { ...base, steps: [cuaStep(input, previous!)], delivery_mode: input.delivery_mode,
+    const args = acting ? { ...base, steps: cuaSteps(input, previous!), delivery_mode: input.delivery_mode,
       observe: { ...observation, since: null } } : { ...base, ...observation };
-    const r = await this.native(name, args, signal);
+    const r = await this.dispatch(name, args, input, signal);
     const text = r.content.filter(v => v.type === 'text').map(v => v.text).join('\n');
     const out = r.structuredContent;
     const state = acting ? out?.observation?.state : out;
@@ -154,6 +170,14 @@ export class Runtime {
   }
 }
 
+function cuaSteps(i: Input, v: View) {
+  // Explicitly separate strokes: each native drag presses and releases. No simulated held path.
+  if (i.action === 'drag_segments') {
+    const points = i.points!;
+    return points.slice(1).map(([toX,toY],k) => cuaStep({ ...i,action:'drag',x:points[k][0],y:points[k][1],toX,toY },v));
+  }
+  return [cuaStep(i,v)];
+}
 function cuaStep(i: Input, v: View) {
   const at = i.element == null ? { x: i.x, y: i.y, capture_id: v.capture } : { element_token: `${v.snapshot}:${i.element}` };
   switch (i.action) {
