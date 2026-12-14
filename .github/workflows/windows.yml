@@ -1,0 +1,42 @@
+name: Windows install and desktop smoke test
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Install Pi in an isolated directory
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'pi-runtime'
+          npm install --prefix $root --no-audit --no-fund @earendil-works/pi-coding-agent@1.10.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $cli = Join-Path $root 'node_modules/@earendil-works/pi-coding-agent/dist/cli.js'
+          "PI_TEST_CLI=$cli" >> $env:GITHUB_ENV
+          node $cli --version
+      - name: Install from GitHub with neither desktop engine present
+        run: node e2e/install.mjs --github --empty
+      - name: Install verified Cua Driver in the runner's temporary directory
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'cua-driver.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'cua-driver'
+          Invoke-WebRequest 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/cua-driver-rs-0.73.7-windows-x86_64.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'd8a984cfad3207abab60fdf80e14b9aeefb81f7676d6f71941611efa264abf7c') { throw 'Cua archive checksum mismatch' }
+          Expand-Archive $zip -DestinationPath $dir
+          $exe = Get-ChildItem -LiteralPath $dir -Recurse -File -Filter 'cua-driver.exe' | Select-Object -First 1
+          if (!$exe) { throw 'Missing cua-driver.exe' }
+          $exe.DirectoryName >> $env:GITHUB_PATH
+      - name: Install from GitHub and exercise Cua on a real WinForms window without Codex
+        run: node e2e/install.mjs --github --cua-only

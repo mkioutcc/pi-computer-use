@@ -1,0 +1,8 @@
+node_modules/
+.pi/
+e2e/DeskTrial.exe
+e2e-report/
+*.tgz
+*.log
+.env
+.env.*
